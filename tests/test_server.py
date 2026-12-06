@@ -866,6 +866,30 @@ async def test_add_documents_duplicate_check_only_fetches_batch_ids():
     finally:
         await mcp.call_tool("chroma_delete_collection", {"collection_name": collection_name})
 
+def test_default_embedding_function_reuses_one_model():
+    """The default embedding function must not build a new ONNX model on every call.
+
+    chromadb up to 1.5.9 does (chroma-core/chroma#6941); importing chroma_mcp.server fixes it.
+    """
+    from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+    from chromadb.utils.embedding_functions import onnx_mini_lm_l6_v2 as onnx_module
+
+    built = []
+    original_init = onnx_module.ONNXMiniLM_L6_V2.__init__
+
+    def counting_init(self, *args, **kwargs):
+        built.append(1)
+        original_init(self, *args, **kwargs)
+
+    with patch.object(onnx_module.ONNXMiniLM_L6_V2, "__init__", counting_init):
+        first = DefaultEmbeddingFunction()(["one document"])
+        second = DefaultEmbeddingFunction()(["one document"])
+        DefaultEmbeddingFunction()(["another document"])
+
+    assert len(built) <= 1
+    assert len(first[0]) == 384
+    assert list(first[0]) == list(second[0])
+
 @pytest.mark.asyncio
 async def test_query_documents_success():
     """Test successful document querying."""

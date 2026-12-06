@@ -26,6 +26,45 @@ from chromadb.utils.embedding_functions import (
     RoboflowEmbeddingFunction,
 )
 
+def _reuse_default_embedding_model() -> None:
+    """Make DefaultEmbeddingFunction reuse one ONNX model for the life of the process.
+
+    chromadb up to 1.5.9 builds a new ONNXMiniLM_L6_V2 inside every
+    DefaultEmbeddingFunction call, so each add and each query reloads the tokenizer
+    and the ONNX session (chroma-core/chroma#6941). The model is the same either way,
+    so the embeddings are identical; only the reload goes away.
+
+    Does nothing once chromadb caches the model itself.
+    """
+    from chromadb.api import types as chroma_types
+
+    default_ef = chroma_types.DefaultEmbeddingFunction
+    if hasattr(default_ef, "_singleton") or getattr(default_ef, "_chroma_mcp_reuses_model", False):
+        return
+
+    import threading
+
+    from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
+
+    lock = threading.Lock()
+    shared: Dict[str, ONNXMiniLM_L6_V2] = {}
+
+    def call_with_shared_model(self, input):  # type: ignore[no-untyped-def]
+        model = shared.get("model")
+        if model is None:
+            with lock:
+                model = shared.get("model")
+                if model is None:
+                    model = ONNXMiniLM_L6_V2()
+                    shared["model"] = model
+        return model(input)
+
+    default_ef.__call__ = call_with_shared_model  # type: ignore[method-assign]
+    default_ef._chroma_mcp_reuses_model = True  # type: ignore[attr-defined]
+
+
+_reuse_default_embedding_model()
+
 # Initialize FastMCP server
 mcp = FastMCP("chroma")
 
